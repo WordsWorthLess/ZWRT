@@ -138,7 +138,7 @@
 	 * not be used here. Keep reset at bus level so U-Boot-grown links are
 	 * released before C45 PHY1 is probed.
 	 */
-	reset-gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
+	reset-gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;
 	reset-delay-us = <50000>;
 	reset-post-delay-us = <300000>;
 
