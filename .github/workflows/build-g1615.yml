@@ -1,0 +1,97 @@
+name: Build ZTE G1615 Firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: "Parallel make jobs"
+        required: false
+        default: "-j4"
+  push:
+    branches:
+      - main
+      - master
+      - next
+    paths:
+      - "target/linux/zte/**"
+      - ".github/workflows/build-g1615.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-g1615:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Verify BTN_0 executable bit
+        run: |
+          BTN="target/linux/zte/base-files/etc/rc.button/BTN_0"
+          if [ -f "$BTN" ]; then
+            chmod +x "$BTN"
+            sed -i 's/\r$//' "$BTN"
+            head -n 3 "$BTN"
+          fi
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib \
+            g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano \
+            ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
+            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
+            upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+
+      - name: Update and install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-g1615-${{ runner.os }}-${{ hashFiles('target/linux/zte/image/boards/community/zte_g1615-cmcc.mk', 'target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g1615-cmcc.dts') }}
+          restore-keys: |
+            ccache-g1615-${{ runner.os }}-
+
+      - name: Configure G1615 .config
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_g1615-cmcc=y
+          EOF
+          make defconfig
+          grep -E "CONFIG_TARGET_zte_zx279133_DEVICE_zte_g1615-cmcc=y" .config
+
+      - name: Download source tarballs
+        run: |
+          make download -j8
+          find dl -size -1024c -delete || true
+
+      - name: Compile G1615 firmware
+        env:
+          FORCE_UNSAFE_CONFIGURE: "1"
+        run: |
+          make ${{ inputs.jobs }} || make -j1 V=s
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zwrt-g1615-images-${{ github.run_number }}
+          path: |
+            bin/targets/zte/zx279133/**
+            !bin/targets/zte/zx279133/packages/**
+          if-no-files-found: warn
