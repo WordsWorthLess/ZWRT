@@ -100,7 +100,7 @@ Subject: [PATCH] net: mdio: add ZX279133 MDIO bus controller with OF PHY enumera
  obj-$(CONFIG_MDIO_IPQ8064)		+= mdio-ipq8064.o
 --- /dev/null
 +++ b/drivers/net/mdio/mdio-zx279133.c
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,316 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/bitfield.h>
@@ -136,6 +136,7 @@ Subject: [PATCH] net: mdio: add ZX279133 MDIO bus controller with OF PHY enumera
 +#define ZX279133_MDIO_TIMEOUT_US	10000
 +
 +struct zx279133_mdio {
++	struct device *dev;
 +	void __iomem *base;
 +};
 +
@@ -156,6 +157,12 @@ Subject: [PATCH] net: mdio: add ZX279133 MDIO bus controller with OF PHY enumera
 +				 status & ZX279133_MDIO_STATUS_DONE,
 +				 ZX279133_MDIO_POLL_US,
 +				 ZX279133_MDIO_TIMEOUT_US);
++	if (ret) {
++		dev_warn(priv->dev,
++			 "transfer timeout ret=%d ctrl=0x%08x status=0x%08x\n",
++			 ret, control,
++			 readl(priv->base + ZX279133_MDIO_STATUS));
++	}
 +
 +	writel(0, priv->base + ZX279133_MDIO_STATUS);
 +	writel(control, priv->base + ZX279133_MDIO_CONTROL);
@@ -260,16 +267,28 @@ Subject: [PATCH] net: mdio: add ZX279133 MDIO bus controller with OF PHY enumera
 +		return ret;
 +
 +	ret = zx279133_mdio_c45_address(priv, control, regnum);
-+	if (ret)
++	if (ret) {
++		dev_warn(bus->parent,
++			 "c45 addr phase failed addr=%d dev=%d reg=0x%04x ret=%d\n",
++			 addr, devnum, regnum, ret);
 +		return ret;
++	}
 +
 +	control |= FIELD_PREP(ZX279133_MDIO_CONTROL_OP,
 +			      ZX279133_MDIO_OP_C45_READ);
 +	ret = zx279133_mdio_transfer(priv, control);
-+	if (ret)
++	if (ret) {
++		dev_warn(bus->parent,
++			 "c45 read failed addr=%d dev=%d reg=0x%04x ret=%d\n",
++			 addr, devnum, regnum, ret);
 +		return ret;
++	}
 +
-+	return readl(priv->base + ZX279133_MDIO_READ_DATA) & 0xffff;
++	ret = readl(priv->base + ZX279133_MDIO_READ_DATA) & 0xffff;
++	dev_dbg(bus->parent,
++		"c45 read ok addr=%d dev=%d reg=0x%04x val=0x%04x\n",
++		addr, devnum, regnum, ret);
++	return ret;
 +}
 +
 +static int zx279133_mdio_write_c45(struct mii_bus *bus, int addr, int devnum,
@@ -314,6 +333,7 @@ Subject: [PATCH] net: mdio: add ZX279133 MDIO bus controller with OF PHY enumera
 +		return -ENOMEM;
 +
 +	priv = bus->priv;
++	priv->dev = dev;
 +	priv->base = devm_platform_ioremap_resource(pdev, 0);
 +	if (IS_ERR(priv->base))
 +		return PTR_ERR(priv->base);
@@ -367,6 +387,12 @@ Subject: [PATCH] net: mdio: add ZX279133 MDIO bus controller with OF PHY enumera
 +			dev_info(dev, "PHY addr=%d ID=%04x:%04x\n",
 +				 addr, id1, id2);
 +		}
++
++		id1 = mdiobus_c45_read(bus, 1, 1, 2);
++		id2 = mdiobus_c45_read(bus, 1, 1, 3);
++		dev_info(dev, "probe c45 addr=1 MMD1=%d:%d (%04x:%04x) mmd30_0=%d\n",
++			 id1, id2, id1 & 0xffff, id2 & 0xffff,
++			 mdiobus_c45_read(bus, 1, 30, 0));
 +	}
 +
 +	return 0;
