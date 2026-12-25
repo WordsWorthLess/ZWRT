@@ -112,8 +112,8 @@
 		button-wps {
 			label = "wps";
 			gpios = <&gpio1 14 GPIO_ACTIVE_LOW>;
-			/* short press: LEDs on/off, long press: WPS (rc.button/BTN_0) */
-			linux,code = <BTN_0>;
+			/* short press: LEDs on/off, long press: WPS (rc.button/wps) */
+			linux,code = <KEY_WPS_BUTTON>;
 			debounce-interval = <60>;
 		};
 	};
