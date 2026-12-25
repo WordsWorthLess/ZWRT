@@ -37,7 +37,7 @@ jobs:
       - name: Check G1615 changes
         run: |
           DTS=target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g1615-cmcc.dts
-          BTN=target/linux/zte/base-files/etc/rc.wps/10-wps
+          BTN=package/network/config/wifi-scripts/files/etc/rc.wps/10-wps
           grep -qF 'reset-gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;' "$DTS" || { echo "::error::2.5G PHY reset fix missing in DTS"; exit 1; }
           grep -qF 'linux,code = <KEY_WPS_BUTTON>;' "$DTS" || { echo "::error::KEY_WPS_BUTTON missing in DTS"; exit 1; }
           test -f "$BTN" || { echo "::error::rc.wps/10-wps missing"; exit 1; }
