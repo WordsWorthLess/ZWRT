@@ -4,14 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "Parallel make jobs"
+        description: "Parallel make jobs (empty = all cores)"
         required: false
-        default: "-j4"
+        default: ""
   push:
-    branches:
-      - main
-      - master
-      - next
+    branches: [main, master, next]
     paths:
       - "target/linux/zte/**"
       - ".github/workflows/build-g1615.yml"
@@ -19,10 +16,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-g1615-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-g1615:
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 360
+    env:
+      FORCE_UNSAFE_CONFIGURE: "1"
+      CCACHE_MAXSIZE: 2G
 
     steps:
       - name: Checkout repository
@@ -30,14 +34,24 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Verify BTN_0 executable bit
+      - name: Check G1615 changes
         run: |
-          BTN="target/linux/zte/base-files/etc/rc.button/BTN_0"
-          if [ -f "$BTN" ]; then
-            chmod +x "$BTN"
-            sed -i 's/\r$//' "$BTN"
-            head -n 3 "$BTN"
-          fi
+          DTS=target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g1615-cmcc.dts
+          BTN=target/linux/zte/base-files/etc/rc.button/BTN_0
+          grep -qF 'reset-gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;' "$DTS" || { echo "::error::2.5G PHY reset fix missing in DTS"; exit 1; }
+          grep -qF 'linux,code = <BTN_0>;' "$DTS" || { echo "::error::BTN_0 missing in DTS"; exit 1; }
+          test -f "$BTN" || { echo "::error::rc.button/BTN_0 missing"; exit 1; }
+          sed -i 's/\r$//' "$BTN"
+          chmod +x "$BTN"
+
+      # Stamp names include source mtimes; pin them so cached tools are reused.
+      - name: Normalize source timestamps
+        run: git ls-files -z | xargs -0 touch -h -d @1700000000
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h .
 
       - name: Install build dependencies
         run: |
@@ -52,39 +66,94 @@ jobs:
             python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
             upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
 
+      - name: Restore toolchain cache
+        id: toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            staging_dir/host
+            staging_dir/toolchain-*
+            build_dir/host
+            build_dir/toolchain-*
+          key: toolchain-g1615-v1-${{ runner.os }}-${{ hashFiles('tools/**', 'toolchain/**', 'include/**', 'rules.mk') }}
+
+      - name: Restore download cache
+        uses: actions/cache/restore@v4
+        with:
+          path: dl
+          key: dl-g1615-${{ github.run_id }}
+          restore-keys: dl-g1615-
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-g1615-${{ github.run_id }}
+          restore-keys: ccache-g1615-
+
       - name: Update and install feeds
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Restore ccache
-        uses: actions/cache@v4
-        with:
-          path: ~/.ccache
-          key: ccache-g1615-${{ runner.os }}-${{ hashFiles('target/linux/zte/image/boards/community/zte_g1615-cmcc.mk', 'target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g1615-cmcc.dts') }}
-          restore-keys: |
-            ccache-g1615-${{ runner.os }}-
-
-      - name: Configure G1615 .config
+      - name: Configure G1615
         run: |
-          cat > .config <<'EOF'
+          cat > .config <<'CONFIG'
           CONFIG_TARGET_zte=y
           CONFIG_TARGET_zte_zx279133=y
           CONFIG_TARGET_zte_zx279133_DEVICE_zte_g1615-cmcc=y
-          EOF
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          CONFIG
           make defconfig
-          grep -E "CONFIG_TARGET_zte_zx279133_DEVICE_zte_g1615-cmcc=y" .config
+          grep -Fx 'CONFIG_TARGET_zte_zx279133_DEVICE_zte_g1615-cmcc=y' .config
+          grep -Fx 'CONFIG_CCACHE=y' .config
 
       - name: Download source tarballs
         run: |
           make download -j8
-          find dl -size -1024c -delete || true
+          find dl -type f -size -1024c -delete
+
+      - name: Build tools and toolchain
+        env:
+          JOBS: ${{ inputs.jobs }}
+        run: |
+          J="${JOBS:-$(nproc)}"
+          make tools/install -j"$J" || make tools/install -j1 V=s
+          make toolchain/install -j"$J" || make toolchain/install -j1 V=s
+
+      # Saved here so a later failure does not throw the toolchain away.
+      - name: Save toolchain cache
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            staging_dir/host
+            staging_dir/toolchain-*
+            build_dir/host
+            build_dir/toolchain-*
+          key: ${{ steps.toolchain.outputs.cache-primary-key }}
 
       - name: Compile G1615 firmware
         env:
-          FORCE_UNSAFE_CONFIGURE: "1"
+          JOBS: ${{ inputs.jobs }}
         run: |
-          make ${{ inputs.jobs }} || make -j1 V=s
+          make -j"${JOBS:-$(nproc)}" || make -j1 V=s
+
+      - name: Save download cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: dl
+          key: dl-g1615-${{ github.run_id }}
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-g1615-${{ github.run_id }}
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
